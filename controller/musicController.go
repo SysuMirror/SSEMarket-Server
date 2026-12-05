@@ -486,7 +486,7 @@ func MusicFile(c *gin.Context) {
 	}
 	db := common.GetDB()
 	var music model.Music
-	db.Where("musicID = ? AND is_delete = 0", musicID).First(&music)
+	db.Where("musicID = ? AND is_delete = 0 AND is_published = 1", musicID).First(&music)
 	if music.MusicID == 0 {
 		c.JSON(http.StatusNotFound, gin.H{"msg": "音乐不存在"})
 		return
@@ -525,7 +525,7 @@ func MusicCover(c *gin.Context) {
 	}
 	db := common.GetDB()
 	var music model.Music
-	db.Where("musicID = ? AND is_delete = 0", musicID).First(&music)
+	db.Where("musicID = ? AND is_delete = 0 AND is_published = 1", musicID).First(&music)
 	if music.MusicID == 0 || music.CoverName == "" {
 		c.JSON(http.StatusNotFound, gin.H{"msg": "封面不存在"})
 		return

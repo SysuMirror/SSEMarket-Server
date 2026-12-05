@@ -90,12 +90,10 @@ func SsoMode(c *gin.Context) {
 	service.EnsureSsoModeFresh()
 	info := service.CurrentSsoModeInfo()
 	response.Success(c, gin.H{
-		"mode":                 info.Mode,
-		"password_login":       info.PasswordLogin,
-		"unisso_healthy":       info.UnissoHealthy,
-		"consecutive_failures": info.ConsecutiveFailures,
-		"checked_at":           info.CheckedAt,
-		"last_error":           info.LastError,
+		"mode":           info.Mode,
+		"password_login": info.PasswordLogin,
+		"unisso_healthy": info.UnissoHealthy,
+		"checked_at":     info.CheckedAt,
 	}, "成功")
 }
 

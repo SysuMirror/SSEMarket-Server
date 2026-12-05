@@ -16,11 +16,18 @@ const PKCS5 PaddingMode = "PKCS5"
 const PKCS7 PaddingMode = "PKCS7"
 const ZEROS PaddingMode = "ZEROS"
 
+// legacyTransportKey 只用于兼容仍在发送旧密文的客户端。密钥写在那些客户端里，
+// 不能当作机密。新客户端直接传 HTTPS 上的口令明文。
+const legacyTransportKey = "16bit secret key"
+
 func Decrypt(password string) string {
-	key := "16bit secret key"
-	e := password
-	d := AesSimpleDecrypt(e, key)
-	return d
+	if password == "" {
+		return ""
+	}
+	if plain := AesSimpleDecrypt(password, legacyTransportKey); plain != "" {
+		return plain
+	}
+	return password
 }
 
 func AesSimpleDecrypt(data, key string) string {
