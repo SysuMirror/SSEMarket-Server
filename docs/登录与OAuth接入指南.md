@@ -42,7 +42,7 @@
 
 | 方式 | 用户入口 | 说明 |
 |---|---|---|
-| 邮箱 + 密码 | `https://ssemarket.cn/new/auth/login` | 主登录方式；密码由前端 AES 加密后提交 |
+| 邮箱 + 密码 | `https://ssemarket.cn/new/auth/login` | 主登录方式；口令走 HTTPS，客户端不再做固定密钥加密 |
 | UniSSO 单点登录 | 登录页「使用 UniSSO 登录」按钮 | 后端 `GET /api/sso/login`；**2026-10-25 生产实测为 503，需运维开启** |
 | 第三方 OAuth2 | 不从集市登录页进入 | 是「别的平台用集市账号登录」的出口，不是集市用户登录入口 |
 | PAT | 设置页创建 | 给智能体/脚本用的长期令牌，不是交互式登录 |
@@ -89,7 +89,7 @@
 - 少数中间件直接返回：`{"code":401,"msg":"权限不足"}`（没有 `data` 字段）。
 - 登录限流直接返回 HTTP 429 + `{"message":"操作过于频繁，请稍后再试"}`。
 - 管理端部分接口使用 `response.Fail`：**HTTP 200，但 body 的 `code=400`**。调用管理端时请判断 body 的 `code`，不要只看 HTTP 状态。
-- 后端统一返回 `Access-Control-Allow-Origin: *`。不要因为「浏览器能调」就把含 `app_secret` 的 token 交换放进前端代码。
+- 后端只对第一方站点反射 `Access-Control-Allow-Origin`。不要因为「浏览器能调」就把含 `app_secret` 的 token 交换放进前端代码。
 
 ### 1.2 用户身份请求头
 
@@ -789,74 +789,13 @@ COMMIT;
 > 不建议第三方平台使用。用户需要把集市密码交给你的服务端，风险远高于 OAuth。
 > 如果只是「用集市账号登录」，请回到方案 A。
 
-### 3.1 密码的 AES 加密规则（前端同款）
+### 3.1 密码怎么传
 
-集市登录/注册接口的 `password`、`password2` 字段不是明文，而是 **AES-128-CBC + PKCS7 + Base64**：
+`password`、`password2` 是 JSON 里的口令本身，靠 HTTPS 保护。不要在客户端再做一层固定密钥的 AES。那把密钥曾经写进前端，任何人都能解开，也能够重放。
 
-| 项 | 值 |
-|---|---|
-| 算法 | AES-128-CBC |
-| Key（UTF-8 字节） | `16bit secret key`（正好 16 字节） |
-| IV（ASCII 字节） | `sha256(key)` 的十六进制字符串的前 16 个字符 = `ba79295cdabd3a86` |
-| 填充 | PKCS7 |
-| 输出 | 标准 Base64（无 `Salted__` 头、无换行） |
+旧客户端发出的密文服务端仍会解开，只为了不打断还没升级的 App。新接入不要再实现这套加密。
 
-**测试向量（可直接用于验证你的实现）：**
-
-```text
-明文：secret123
-密文：ZQwiKcmlFoNOeBdvHoUOGQ==
-```
-
-用集市后端解密该密文会得到 `"secret123"`；生产 `/api/auth/login` 实测该密文能通过解密校验（返回「用户不存在」而不是密码格式错误）。
-
-JavaScript（与前端 `setPassword` 等价）：
-
-```js
-import AES from 'crypto-js/aes'
-import Utf8 from 'crypto-js/enc-utf8'
-import SHA256 from 'crypto-js/sha256'
-
-const key = Utf8.parse('16bit secret key')
-const iv = Utf8.parse(SHA256('16bit secret key').toString()) // 64 位十六进制，AES 只用前 16 字节
-const encrypted = AES.encrypt('secret123', key, { iv }).toString()
-// encrypted === 'ZQwiKcmlFoNOeBdvHoUOGQ=='
-```
-
-Node.js 原生 crypto：
-
-```js
-import crypto from 'node:crypto'
-
-const key = Buffer.from('16bit secret key', 'utf8')            // 16 bytes
-const iv = Buffer.from(
-  crypto.createHash('sha256').update(key).digest('hex').slice(0, 16),
-  'ascii',
-)                                                              // 'ba79295cdabd3a86'
-const cipher = crypto.createCipheriv('aes-128-cbc', key, iv)
-const out = Buffer.concat([cipher.update('secret123', 'utf8'), cipher.final()])
-console.log(out.toString('base64')) // ZQwiKcmlFoNOeBdvHoUOGQ==
-```
-
-Python：
-
-```python
-import base64, hashlib
-from Crypto.Cipher import AES
-from Crypto.Util.Padding import pad
-
-key = b'16bit secret key'
-iv = hashlib.sha256(key).hexdigest()[:16].encode('ascii')
-cipher = AES.new(key, AES.MODE_CBC, iv)
-ct = cipher.encrypt(pad(b'secret123', AES.block_size))
-print(base64.b64encode(ct).decode())  # ZQwiKcmlFoNOeBdvHoUOGQ==
-```
-
-**注意：**
-
-- 这把 key 写在前端 bundle 里，属于「传输混淆」，不是真正机密；真正保护依赖 HTTPS。
-- 如果传入的密文无法 Base64 解码/长度不对，后端会解密为空字符串，表现为「密码不能少于6位」。
-- 别把明文密码或密文写进日志。
+别把口令写进日志。
 
 ### 3.2 登录
 
@@ -866,7 +805,7 @@ Content-Type: application/json
 
 {
   "email": "user@example.com",
-  "password": "<AES 加密后的 Base64>"
+  "password": "<口令本身>"
 }
 ```
 
@@ -985,7 +924,7 @@ Authorization: Bearer <access jwt>
 |---|---|
 | 一个未注册的邮箱 | 接口只校验包含 `@`；建议客户端做完整邮箱格式校验 |
 | 邮箱验证码 | 6 位数字，5 分钟内有效，通过 `POST /api/auth/validateEmail` 发送 |
-| 密码 | 明文 ≥ 6 位；提交时必须 AES 加密（见 3.1） |
+| 密码 | 明文 ≥ 6 位，JSON 里原样提交，靠 HTTPS 保护（见 3.1） |
 | CDKey（邀请码） | 一次性，`cd_keys.used=0`；管理端生成的通常是 8 位十六进制 |
 | 手机号（可选） | 可传 `""` 或省略；为空时后端随机生成 11 位数字 |
 | Redis | 验证码签码/校验依赖 Redis，不可用则注册失败 |
@@ -1101,7 +1040,7 @@ Content-Type: application/json
 |---|---|---|---|
 | `name` | string | 否 | 昵称；为空时后端用随机英文名填充 |
 | `email` | string | 是 | 必须包含 `@`；不能已被占用 |
-| `password` | string | 是 | **AES 加密后的 Base64**，明文 ≥ 6 位 |
+| `password` | string | 是 | 口令本身，明文 ≥ 6 位 |
 | `password2` | string | 是 | 同上，且解密后必须与 `password` 相同 |
 | `phone` | string | 否 | `""`/省略 = 随机生成 11 位；传则必须正好 11 个字符 |
 | `valiCode` | string | 是 | 6 位邮箱验证码；后端字段名为 `ValiCode`，JSON 大小写不敏感 |
@@ -1514,7 +1453,7 @@ SSO_REDIRECT_URI=https://ssemarket.cn/api/sso/callback
 
 1. 回调写入 `ticket{type="bind_needed", sub, sso_username, sso_email}`；
 2. 前端跳到 `/new/auth/sso/bind?ticket=...`；
-3. 用户输入**集市邮箱 + 集市密码**（密码 AES 加密）；
+3. 用户输入**集市邮箱 + 集市密码**；
 4. 前端调用：
 
 ```http
@@ -1524,7 +1463,7 @@ Content-Type: application/json
 {
   "ticket": "<ticket>",
   "email": "user@example.com",
-  "password": "<AES 加密后的集市密码>"
+  "password": "<集市密码>"
 }
 ```
 
@@ -1591,7 +1530,7 @@ POST /api/sso/unbind
 Authorization: Bearer <集市用户 JWT>
 Content-Type: application/json
 
-{"password":"<AES 加密后的集市密码>"}
+{"password":"<集市密码>"}
 ```
 
 - 必须验证当前用户密码（防止会话被劫持后恶意解绑）；
